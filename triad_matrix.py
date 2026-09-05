@@ -3,8 +3,17 @@ import logging
 
 from .matrix_commands import (
     setOutputToInput,
-    setOutputVolume
-)
+    setOutputVolume,
+    setInputGain,
+    getInputGain,
+    setOutputLoudnessOn,
+    setOutputLoudnessOff,
+    setLowShelf_Freq,
+    setLowShelf_Gain,
+    setLowShelf_Q,
+    setHighShelf_Freq,
+    setHighShelf_Gain,
+    setHighShelf_Q)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -99,3 +108,91 @@ class TriadMatrixOutputChannel(object):
     @volume.deleter
     def volume(self):
         del self._volume
+
+    
+    @property
+    def loudness(self):
+        return getattr(self, "_loudness", False)
+
+    @loudness.setter
+    def loudness(self, value):
+        self._loudness = value
+        data = setOutputLoudnessOn[:] if value else setOutputLoudnessOff[:]
+        data.append(self._channel - 1)
+        send_tcp_command(data, self._host, self._port)
+
+    # --- LOW SHELF ---
+    @property
+    def low_shelf_freq(self):
+        return getattr(self, "_low_shelf_freq", 100) # Default placeholder
+
+    @low_shelf_freq.setter
+    def low_shelf_freq(self, value):
+        self._low_shelf_freq = int(value)
+        data = setLowShelf_Freq[:]
+        data.append(self._channel - 1)
+        # Pack the integer into 4 bytes (big-endian)
+        data.extend(self._low_shelf_freq.to_bytes(4, byteorder='big'))
+        send_tcp_command(data, self._host, self._port)
+
+    @property
+    def low_shelf_gain(self):
+        return getattr(self, "_low_shelf_gain", 0)
+
+    @low_shelf_gain.setter
+    def low_shelf_gain(self, value):
+        self._low_shelf_gain = int(value)
+        data = setLowShelf_Gain[:]
+        data.append(self._channel - 1)
+        # Pack as a single byte
+        data.extend(self._low_shelf_gain.to_bytes(1, byteorder='big', signed=True))
+        send_tcp_command(data, self._host, self._port)
+
+    @property
+    def low_shelf_q(self):
+        return getattr(self, "_low_shelf_q", 1)
+
+    @low_shelf_q.setter
+    def low_shelf_q(self, value):
+        self._low_shelf_q = int(value)
+        data = setLowShelf_Q[:]
+        data.append(self._channel - 1)
+        data.extend(self._low_shelf_q.to_bytes(1, byteorder='big'))
+        send_tcp_command(data, self._host, self._port)
+
+    # --- HIGH SHELF ---
+    @property
+    def high_shelf_freq(self):
+        return getattr(self, "_high_shelf_freq", 10000)
+
+    @high_shelf_freq.setter
+    def high_shelf_freq(self, value):
+        self._high_shelf_freq = int(value)
+        data = setHighShelf_Freq[:]
+        data.append(self._channel - 1)
+        data.extend(self._high_shelf_freq.to_bytes(4, byteorder='big'))
+        send_tcp_command(data, self._host, self._port)
+
+    @property
+    def high_shelf_gain(self):
+        return getattr(self, "_high_shelf_gain", 0)
+
+    @high_shelf_gain.setter
+    def high_shelf_gain(self, value):
+        self._high_shelf_gain = int(value)
+        data = setHighShelf_Gain[:]
+        data.append(self._channel - 1)
+        data.extend(self._high_shelf_gain.to_bytes(1, byteorder='big', signed=True))
+        send_tcp_command(data, self._host, self._port)
+
+    @property
+    def high_shelf_q(self):
+        return getattr(self, "_high_shelf_q", 1)
+
+    @high_shelf_q.setter
+    def high_shelf_q(self, value):
+        self._high_shelf_q = int(value)
+        data = setHighShelf_Q[:]
+        data.append(self._channel - 1)
+        data.extend(self._high_shelf_q.to_bytes(1, byteorder='big'))
+        send_tcp_command(data, self._host, self._port)

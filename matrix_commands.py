@@ -26,7 +26,8 @@
 # getInputGain = "FF 55 04 02 04 F5" # format is FF55040204F5 + XX[input]
 # setInputDelay = "FF 56 04 02 04" # format is FF 56 04 02 04 chn dly
 # getInputDelay = "FF 56 04 02 04 F5"
-
+setInputGain = bytearray.fromhex("FF55040204")
+getInputGain = bytearray.fromhex("FF55040204F5")
 
 ############################# Output Delay #############################
 # setOutputDelay = "FF 56 04 03 09" # format is FF 56 04 03 09 chn dly
@@ -102,6 +103,12 @@ getOutputVolume = bytearray.fromhex("FF5504031EF5")
 # getLowShelf_Gain = "FF 56 07 03 0D F5"
 # setLowShelf_Q    = "FF 56 07 03 04"
 # getLowShelf_Q    = "FF 56 07 03 04 F5"
+setLowShelf_Freq = bytearray.fromhex("FF56070303")
+getLowShelf_Freq = bytearray.fromhex("FF56040303F5")
+setLowShelf_Gain = bytearray.fromhex("FF5607030D")
+getLowShelf_Gain = bytearray.fromhex("FF5607030DF5")
+setLowShelf_Q    = bytearray.fromhex("FF56070304")
+getLowShelf_Q    = bytearray.fromhex("FF56040304F5")
 
 # # OLD Treble (High Shelf) Commands:
 # setOutputTreble =  "FF 55 04 03 30" # format is FF55040330 + XX[output] + XX[value 00-30, 00 is -12db, 30 is +12db, 18 is 0db]
@@ -112,11 +119,20 @@ getOutputVolume = bytearray.fromhex("FF5504031EF5")
 # setHighShelf_Gain = "FF 56 07 03 0C"
 # getHighShelf_Gain = "FF 56 07 03 0C F5"
 # setHighShelf_Q    = "FF 56 07 03 02"
-# getHighShelf_Q    = "FF 56 04 03 02 F5"
+# getHighShelf_Q    = "FF 56 04 03 02 F5"setHighShelf_Freq = bytearray.fromhex("FF56070301")
+setHighShelf_Freq = bytearray.fromhex("FF5607030C")
+getHighShelf_Freq = bytearray.fromhex("FF56070301F5")
+setHighShelf_Gain = bytearray.fromhex("FF5607030C")
+getHighShelf_Gain = bytearray.fromhex("FF5607030CF5")
+setHighShelf_Q    = bytearray.fromhex("FF56070302")
+getHighShelf_Q    = bytearray.fromhex("FF56040302F5")
 
 # setOutputBalance = "FF 55 04 03 31" # format is FF55040331 + XX[output] + XX[value 00-30, 00 is -12db left, 30 is +12db right, 18 is center]
 # getOutputBalance = "FF 55 04 03 31 F5"
 
+setOutputLoudnessOn = bytearray.fromhex("FF5503031A")
+getOutputLoudness = bytearray.fromhex("FF5504031AF5")
+setOutputLoudnessOff = bytearray.fromhex("FF5503031B")
 # setOutputLoudnessOn =  "FF 55 03 03 1A" # format is FF5503031A + XX[output]
 # getOutputLoudness =    "FF 55 04 03 1A F5"
 # setOutputLoudnessOff = "FF 55 03 03 1B" # format is FF5503031B + XX[output]
