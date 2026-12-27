@@ -8,7 +8,11 @@ from homeassistant.core import HomeAssistant
 
 from .const import CONF_HOST, CONF_PORT, DEFAULT_PORT, DOMAIN
 from .source_manager import TriadSourceManager
-from .triad_matrix import TriadMatrixClient, TriadMatrixOutputChannel
+from .triad_matrix import (
+    TriadMatrixClient,
+    TriadMatrixOutputChannel,
+    parse_zone_channels,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -24,6 +28,11 @@ class TriadMatrixRuntime:
     source_manager: TriadSourceManager
 
 
+async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Reload the integration when its config entry or options are updated."""
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Triad Audio Matrix from a UI config entry."""
     hass.data.setdefault(DOMAIN, {})
@@ -35,12 +44,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     sources = data.get("sources", [])
 
     client = TriadMatrixClient(host, port)
-    channels = {
-        int(zone["channel"]): TriadMatrixOutputChannel(
-            host, port, int(zone["channel"]), client=client
+    channels: dict[int, TriadMatrixOutputChannel] = {}
+    for zone in zones:
+        zone_channels = parse_zone_channels(zone)
+        channels[zone_channels[0]] = TriadMatrixOutputChannel(
+            host, port, zone_channels, client=client
         )
-        for zone in zones
-    }
+
     source_manager = TriadSourceManager(hass, sources)
 
     hass.data[DOMAIN][entry.entry_id] = TriadMatrixRuntime(
@@ -48,6 +58,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         channels=channels,
         source_manager=source_manager,
     )
+
+    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True

@@ -16,7 +16,7 @@ from homeassistant.helpers.event import async_track_state_change_event
 
 from .const import DEFAULT_ON_VOLUME, DOMAIN
 from .source_manager import TriadSourceManager
-from .triad_matrix import TriadMatrixOutputChannel
+from .triad_matrix import TriadMatrixOutputChannel, parse_zone_channels
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -47,13 +47,13 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
 
     entities = []
     for zone in zones:
-        channel = int(zone["channel"])
+        primary_channel = parse_zone_channels(zone)[0]
         entities.append(
             TriadAudioMatrixMediaPlayer(
                 hass=hass,
                 name=zone["name"],
                 on_volume=DEFAULT_ON_VOLUME,
-                amp_channel=runtime.channels[channel],
+                amp_channel=runtime.channels[primary_channel],
                 source_list=sources,
                 source_manager=runtime.source_manager,
             )
@@ -161,6 +161,11 @@ class TriadAudioMatrixMediaPlayer(MediaPlayerEntity):
     @property
     def supported_features(self):
         return SUPPORT_TRIAD_AMS
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Expose physical Triad matrix output channel(s) controlled by this zone."""
+        return {"matrix_channels": list(self._ampChannel.channels)}
 
     # ----------------------------------------------------------------------
     # Metadata & State Delegation

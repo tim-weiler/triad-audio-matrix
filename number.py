@@ -4,7 +4,7 @@ from homeassistant.components.number import NumberEntity
 from homeassistant.helpers.device_registry import DeviceInfo
 
 from .const import DOMAIN
-from .triad_matrix import TriadMatrixOutputChannel
+from .triad_matrix import TriadMatrixOutputChannel, parse_zone_channels
 
 EQ_PROPERTIES = [
     ("bass", "Bass", -12, 12, 1),
@@ -26,7 +26,7 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
 
     entities = []
     for zone in zones:
-        amp_channel = runtime.channels[int(zone["channel"])]
+        amp_channel = runtime.channels[parse_zone_channels(zone)[0]]
         for prop, eq_name, min_val, max_val, step in EQ_PROPERTIES:
             entities.append(
                 TriadEQNumber(

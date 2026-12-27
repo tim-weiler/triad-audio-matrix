@@ -1,0 +1,80 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Triad Audio Matrix Connection",
+        "data": {
+          "host": "Host / IP address",
+          "port": "TCP Port"
+        }
+      },
+      "zone": {
+        "title": "Add Output Zone",
+        "description": "Enter one channel (e.g. 4) or comma-separated channels to combine into a single zone (e.g. 4, 1).",
+        "data": {
+          "name": "Zone Name",
+          "channels": "Matrix Output Channel(s) (1-16)",
+          "add_another": "Add another zone"
+        }
+      },
+      "source": {
+        "title": "Add Audio Source",
+        "data": {
+          "name": "Source Name",
+          "input": "Matrix Input Channel (1-16)",
+          "media_player_id": "Underlying Media Player Entity ID",
+          "add_another": "Add another source"
+        }
+      }
+    },
+    "error": {
+      "invalid_channels": "Enter one or more comma-separated channel numbers between 1 and 16 (e.g. 4 or 4, 1)."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Manage Triad Audio Matrix Zones",
+        "menu_options": {
+          "edit_zone": "Edit or combine a zone's channels",
+          "add_zone": "Add a new zone",
+          "delete_zone": "Remove a zone"
+        }
+      },
+      "edit_zone": {
+        "title": "Select Zone to Edit",
+        "data": {
+          "zone_index": "Zone"
+        }
+      },
+      "edit_zone_details": {
+        "title": "Edit Zone",
+        "description": "Enter one channel (e.g. 4) or comma-separated channels to drive together as a single zone (e.g. 4, 1).",
+        "data": {
+          "name": "Zone Name",
+          "channels": "Matrix Output Channel(s) (1-16)"
+        }
+      },
+      "add_zone": {
+        "title": "Add Output Zone",
+        "description": "Enter one channel (e.g. 4) or comma-separated channels to drive together (e.g. 4, 1).",
+        "data": {
+          "name": "Zone Name",
+          "channels": "Matrix Output Channel(s) (1-16)"
+        }
+      },
+      "delete_zone": {
+        "title": "Remove Output Zone",
+        "data": {
+          "zone_index": "Zone to remove"
+        }
+      }
+    },
+    "error": {
+      "invalid_channels": "Enter one or more comma-separated channel numbers between 1 and 16 (e.g. 4 or 4, 1)."
+    },
+    "abort": {
+      "no_zones": "No zones are configured."
+    }
+  }
+}

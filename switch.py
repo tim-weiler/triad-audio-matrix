@@ -4,7 +4,7 @@ from homeassistant.components.switch import SwitchEntity
 from homeassistant.helpers.device_registry import DeviceInfo
 
 from .const import DOMAIN
-from .triad_matrix import TriadMatrixOutputChannel
+from .triad_matrix import TriadMatrixOutputChannel, parse_zone_channels
 
 
 async def async_setup_entry(hass, config_entry, async_add_entities):
@@ -13,7 +13,9 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
     zones = config_entry.data.get("zones", [])
 
     entities = [
-        TriadLoudnessSwitch(zone["name"], runtime.channels[int(zone["channel"])])
+        TriadLoudnessSwitch(
+            zone["name"], runtime.channels[parse_zone_channels(zone)[0]]
+        )
         for zone in zones
     ]
     async_add_entities(entities)
