@@ -1,227 +1,328 @@
-import socket
-import logging
+"""Async TCP client and channel abstraction for the Triad AMS 16x16 Audio Matrix."""
 
+import asyncio
+import logging
+import socket
+
+from .const import TCP_TIMEOUT
 from .matrix_commands import (
-    setOutputToInput,
-    setOutputVolume,
-    setInputGain,
-    getInputGain,
-    setOutputLoudnessOn,
-    setOutputLoudnessOff,
-    setLowShelf_Freq,
-    setLowShelf_Gain,
-    setLowShelf_Q,
     setHighShelf_Freq,
     setHighShelf_Gain,
     setHighShelf_Q,
+    setLowShelf_Freq,
+    setLowShelf_Gain,
+    setLowShelf_Q,
     setOutputBass,
-    setOutputTreble)
+    setOutputLoudnessOff,
+    setOutputLoudnessOn,
+    setOutputToInput,
+    setOutputTreble,
+    setOutputVolume,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
-def send_tcp_command(command, host, port):
-    
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.connect((host, port))
-    sock.settimeout(300)
-    sock.setblocking(1)
 
+def send_tcp_command(command, host, port, timeout: float = TCP_TIMEOUT) -> str:
+    """Synchronous TCP command helper (retained for backwards compatibility)."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    received = ""
     try:
-        _LOGGER.warn("Sending " + command.hex())
+        sock.connect((host, port))
+        _LOGGER.debug("Sending %s", command.hex())
         sock.sendall(command)
         data = sock.recv(1024)
-        received = data.replace(b'\x00', b'').decode('utf-8', errors='ignore')
-        _LOGGER.warn(f"Received: {received}")
-
-    except socket.timeout:
+        received = data.replace(b"\x00", b"").decode("utf-8", errors="ignore")
+        _LOGGER.debug("Received: %s", received)
+    except TimeoutError:
         received = "Timeout occurred during data reception"
-        _LOGGER.warn(received)
-    except Exception as e:
-        received = {e}
-        _LOGGER.warn("Exception " + str(received))
+        _LOGGER.warning("Triad matrix TCP timeout (%s:%s): %s", host, port, command.hex())
+    except OSError as err:
+        received = str(err)
+        _LOGGER.warning("Triad matrix TCP error (%s:%s): %s", host, port, err)
     finally:
         sock.close()
-
-
     return received
 
 
-class TriadMatrixOutputChannel(object):
-# Represents an output channel of an Triad Audio Matrix
+class TriadMatrixClient:
+    """Serialized asyncio TCP client for a Triad Audio Matrix host."""
 
-    def __init__(self, host, port, channel):
+    def __init__(self, host: str, port: int, timeout: float = TCP_TIMEOUT) -> None:
         self._host = host
         self._port = port
-        self._channel = channel
-        self._source = 0
-        self._volume = 0
+        self._timeout = timeout
+        self._lock = asyncio.Lock()
 
     @property
-    def host(self):
+    def host(self) -> str:
         return self._host
 
     @property
-    def port(self):
+    def port(self) -> int:
+        return self._port
+
+    async def async_send_command(self, command: bytes | bytearray) -> str:
+        """Send a command to the Triad matrix without blocking the event loop."""
+        async with self._lock:
+            writer = None
+            received = ""
+            try:
+                reader, writer = await asyncio.wait_for(
+                    asyncio.open_connection(self._host, self._port),
+                    timeout=self._timeout,
+                )
+                _LOGGER.debug("Sending %s", command.hex())
+                writer.write(command)
+                await asyncio.wait_for(writer.drain(), timeout=self._timeout)
+                data = await asyncio.wait_for(reader.read(1024), timeout=self._timeout)
+                received = data.replace(b"\x00", b"").decode("utf-8", errors="ignore")
+                _LOGGER.debug("Received: %s", received)
+            except TimeoutError:
+                received = "Timeout occurred during data reception"
+                _LOGGER.warning(
+                    "Triad matrix TCP timeout (%s:%s) sending %s",
+                    self._host,
+                    self._port,
+                    command.hex(),
+                )
+            except OSError as err:
+                received = str(err)
+                _LOGGER.warning(
+                    "Triad matrix TCP error (%s:%s): %s",
+                    self._host,
+                    self._port,
+                    err,
+                )
+            finally:
+                if writer is not None:
+                    writer.close()
+                    try:
+                        await asyncio.wait_for(writer.wait_closed(), timeout=1.0)
+                    except (TimeoutError, OSError):
+                        pass
+            return received
+
+
+class TriadMatrixOutputChannel:
+    """Represents an output channel of a Triad Audio Matrix."""
+
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        channel: int,
+        client: TriadMatrixClient | None = None,
+    ) -> None:
+        self._host = host
+        self._port = port
+        self._channel = int(channel)
+        self._client = client or TriadMatrixClient(host, port)
+        self._source: int = 0
+        self._volume: float = 0.0
+        self._loudness: bool = False
+        self._bass: int = 0
+        self._treble: int = 0
+        self._low_shelf_freq: int = 100
+        self._low_shelf_gain: int = 0
+        self._low_shelf_q: int = 1
+        self._high_shelf_freq: int = 10000
+        self._high_shelf_gain: int = 0
+        self._high_shelf_q: int = 1
+
+    @property
+    def host(self) -> str:
+        return self._host
+
+    @property
+    def port(self) -> int:
         return self._port
 
     @property
-    def channel(self):
+    def channel(self) -> int:
         return self._channel
 
+    def _build_source_command(self, value: int) -> bytearray:
+        source_val = max(0, min(16, int(value)))
+        self._source = source_val
+        data = setOutputToInput[:]
+        data.append(self._channel - 1)
+        if source_val == 0:
+            # 16 disconnects the output on a 16-channel matrix (8 on an 8-channel matrix)
+            data.append(16)
+        else:
+            data.append(source_val - 1)
+        return data
+
+    def _build_volume_command(self, value: float) -> bytearray:
+        clamped = max(0.0, min(1.0, float(value)))
+        self._volume = clamped
+        data = setOutputVolume[:]
+        data.append(self._channel - 1)
+        new_volume = max(0, min(160, int(round(clamped * 160))))
+        data.append(new_volume)
+        return data
+
+    def _build_loudness_command(self, value: bool) -> bytearray:
+        self._loudness = bool(value)
+        data = setOutputLoudnessOn[:] if self._loudness else setOutputLoudnessOff[:]
+        data.append(self._channel - 1)
+        return data
+
+    def _build_bass_command(self, value: int) -> bytearray:
+        clamped = max(-12, min(12, int(value)))
+        self._bass = clamped
+        data = setOutputBass[:]
+        data.append(self._channel - 1)
+        # Triad AMS 16 bass range is 0x00 (-12 dB) .. 0x18 (0 dB) .. 0x30 (+12 dB) in 0.5 dB steps
+        data.append((clamped + 12) * 2)
+        return data
+
+    def _build_treble_command(self, value: int) -> bytearray:
+        clamped = max(-12, min(12, int(value)))
+        self._treble = clamped
+        data = setOutputTreble[:]
+        data.append(self._channel - 1)
+        # Triad AMS 16 treble range is 0x00 (-12 dB) .. 0x18 (0 dB) .. 0x30 (+12 dB) in 0.5 dB steps
+        data.append((clamped + 12) * 2)
+        return data
+
+    # --- Async hardware setters (preferred inside Home Assistant) ---
+
+    async def async_set_source(self, value: int) -> str:
+        data = self._build_source_command(value)
+        _LOGGER.debug("Setting zone output %s to input %s", self._channel, self._source)
+        return await self._client.async_send_command(data)
+
+    async def async_set_volume(self, value: float) -> str:
+        data = self._build_volume_command(value)
+        return await self._client.async_send_command(data)
+
+    async def async_set_loudness(self, value: bool) -> str:
+        data = self._build_loudness_command(value)
+        return await self._client.async_send_command(data)
+
+    async def async_set_bass(self, value: int) -> str:
+        data = self._build_bass_command(value)
+        return await self._client.async_send_command(data)
+
+    async def async_set_treble(self, value: int) -> str:
+        data = self._build_treble_command(value)
+        return await self._client.async_send_command(data)
+
+    async def async_set_eq_property(self, prop: str, value: int) -> str:
+        """Set an EQ property asynchronously by attribute name."""
+        if prop == "bass":
+            return await self.async_set_bass(value)
+        if prop == "treble":
+            return await self.async_set_treble(value)
+        if prop == "low_shelf_freq":
+            self._low_shelf_freq = max(0, int(value))
+            data = setLowShelf_Freq[:]
+            data.append(self._channel - 1)
+            data.extend(self._low_shelf_freq.to_bytes(4, byteorder="big"))
+            return await self._client.async_send_command(data)
+        if prop == "low_shelf_gain":
+            self._low_shelf_gain = max(0, min(255, int(value)))
+            data = setLowShelf_Gain[:]
+            data.append(self._channel - 1)
+            data.append(self._low_shelf_gain)
+            return await self._client.async_send_command(data)
+        if prop == "low_shelf_q":
+            self._low_shelf_q = max(0, min(255, int(value)))
+            data = setLowShelf_Q[:]
+            data.append(self._channel - 1)
+            data.append(self._low_shelf_q)
+            return await self._client.async_send_command(data)
+        if prop == "high_shelf_freq":
+            self._high_shelf_freq = max(0, int(value))
+            data = setHighShelf_Freq[:]
+            data.append(self._channel - 1)
+            data.extend(self._high_shelf_freq.to_bytes(4, byteorder="big"))
+            return await self._client.async_send_command(data)
+        if prop == "high_shelf_gain":
+            self._high_shelf_gain = max(0, min(255, int(value)))
+            data = setHighShelf_Gain[:]
+            data.append(self._channel - 1)
+            data.append(self._high_shelf_gain)
+            return await self._client.async_send_command(data)
+        if prop == "high_shelf_q":
+            self._high_shelf_q = max(0, min(255, int(value)))
+            data = setHighShelf_Q[:]
+            data.append(self._channel - 1)
+            data.append(self._high_shelf_q)
+            return await self._client.async_send_command(data)
+        raise ValueError(f"Unsupported EQ property: {prop}")
+
+    # --- Properties (getters + legacy synchronous setters) ---
+
     @property
-    def source(self):
+    def source(self) -> int:
         return self._source
 
     @source.setter
-    def source(self,value):
-        self._source = value
-        data = setOutputToInput[:]
-        data.append(self._channel-1)
-        
-        if self._source == 0:
-            # this disconnects the output
-            # send an 8 for an 8 channel matrix
-            data.append(16)
-        else:
-            data.append(self._source-1)
-        _LOGGER.warn(f"Setting zone output {self._channel} to input {self._source}")
+    def source(self, value: int) -> None:
+        data = self._build_source_command(value)
+        _LOGGER.debug("Setting zone output %s to input %s", self._channel, self._source)
         send_tcp_command(data, self._host, self._port)
-        return 1
-
-    @source.deleter
-    def source(self):
-        del self._source
 
     @property
-    def volume(self):
+    def volume(self) -> float:
         return self._volume
 
     @volume.setter
-    def volume(self,value):
-        self._volume = value
-        data = setOutputVolume[:]
-        data.append(self._channel-1)
-
-        new_volume = int(float(self._volume) * 160)
-        data.append(new_volume)
+    def volume(self, value: float) -> None:
+        data = self._build_volume_command(value)
         send_tcp_command(data, self._host, self._port)
-        return 1
 
-    @volume.deleter
-    def volume(self):
-        del self._volume
-    
     @property
-    def loudness(self):
-        return getattr(self, "_loudness", False)
+    def loudness(self) -> bool:
+        return self._loudness
 
     @loudness.setter
-    def loudness(self, value):
-        self._loudness = value
-        data = setOutputLoudnessOn[:] if value else setOutputLoudnessOff[:]
-        data.append(self._channel - 1)
+    def loudness(self, value: bool) -> None:
+        data = self._build_loudness_command(value)
         send_tcp_command(data, self._host, self._port)
-    
-    # --- BASS ---
+
     @property
-    def bass(self):
-        return getattr(self, "_bass", 0)
+    def bass(self) -> int:
+        return self._bass
 
     @bass.setter
-    def bass(self, value):
-        self._bass = int(value)
-        data = setOutputBass[:]
-        data.append(self._channel - 1)
-        data.append(self._bass + 12)        
+    def bass(self, value: int) -> None:
+        data = self._build_bass_command(value)
         send_tcp_command(data, self._host, self._port)
-    
-    # --- TREBLE ---
+
     @property
-    def treble(self):
-        return getattr(self, "_treble", 0)
+    def treble(self) -> int:
+        return self._treble
 
     @treble.setter
-    def treble(self, value):
-        self._treble = int(value)
-        data = setOutputTreble[:]
-        data.append(self._channel - 1)
-        data.append(self._treble + 12)
-        send_tcp_command(data, self._host, self._port)
-
-    # --- LOW SHELF ---
-    @property
-    def low_shelf_freq(self):
-        return getattr(self, "_low_shelf_freq", 100) # Default placeholder
-
-    @low_shelf_freq.setter
-    def low_shelf_freq(self, value):
-        self._low_shelf_freq = int(value)
-        data = setLowShelf_Freq[:]
-        data.append(self._channel - 1)
-        data.append(self._low_shelf_freq)        
+    def treble(self, value: int) -> None:
+        data = self._build_treble_command(value)
         send_tcp_command(data, self._host, self._port)
 
     @property
-    def low_shelf_gain(self):
-        return getattr(self, "_low_shelf_gain", 0)
-
-    @low_shelf_gain.setter
-    def low_shelf_gain(self, value):
-        self._low_shelf_gain = int(value)
-        data = setLowShelf_Gain[:]
-        data.append(self._channel - 1)
-        data.append(self._low_shelf_gain)
-        
-        send_tcp_command(data, self._host, self._port)
+    def low_shelf_freq(self) -> int:
+        return self._low_shelf_freq
 
     @property
-    def low_shelf_q(self):
-        return getattr(self, "_low_shelf_q", 1)
-
-    @low_shelf_q.setter
-    def low_shelf_q(self, value):
-        self._low_shelf_q = int(value)
-        data = setLowShelf_Q[:]
-        data.append(self._channel - 1)
-        data.append(self._low_shelf_q)        
-        #data.extend(self._low_shelf_q.to_bytes(1, byteorder='big'))
-        send_tcp_command(data, self._host, self._port)        
-
-    # --- HIGH SHELF ---
-    @property
-    def high_shelf_freq(self):
-        return getattr(self, "_high_shelf_freq", 10000)
-
-    @high_shelf_freq.setter
-    def high_shelf_freq(self, value):
-        self._high_shelf_freq = int(value)
-        data = setHighShelf_Freq[:]
-        data.append(self._channel - 1)
-        data.extend(self._high_shelf_freq.to_bytes(4, byteorder='big'))
-        send_tcp_command(data, self._host, self._port)
+    def low_shelf_gain(self) -> int:
+        return self._low_shelf_gain
 
     @property
-    def high_shelf_gain(self):
-        return getattr(self, "_high_shelf_gain", 0)
-
-    @high_shelf_gain.setter
-    def high_shelf_gain(self, value):
-        self._high_shelf_gain = int(value)
-        data = setHighShelf_Gain[:]
-        data.append(self._channel - 1)
-        data.append(self._high_shelf_gain)
-        #data.extend(self._high_shelf_gain.to_bytes(1, byteorder='big', signed=True))
-        send_tcp_command(data, self._host, self._port)
+    def low_shelf_q(self) -> int:
+        return self._low_shelf_q
 
     @property
-    def high_shelf_q(self):
-        return getattr(self, "_high_shelf_q", 1)
+    def high_shelf_freq(self) -> int:
+        return self._high_shelf_freq
 
-    @high_shelf_q.setter
-    def high_shelf_q(self, value):
-        self._high_shelf_q = int(value)
-        data = setHighShelf_Q[:]
-        data.append(self._channel - 1)
-        data.append(self._high_shelf_q)
-        #data.extend(self._high_shelf_q.to_bytes(1, byteorder='big'))
-        send_tcp_command(data, self._host, self._port)
+    @property
+    def high_shelf_gain(self) -> int:
+        return self._high_shelf_gain
+
+    @property
+    def high_shelf_q(self) -> int:
+        return self._high_shelf_q

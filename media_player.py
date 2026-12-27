@@ -1,24 +1,22 @@
-""" triad-audio-matrix """
+"""Triad Audio Matrix media player platform."""
 
 import logging
 from typing import Any
 
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.components.media_player import (
+    MediaPlayerDeviceClass,
     MediaPlayerEntity,
     MediaPlayerEntityFeature,
     MediaPlayerState,
-    MediaPlayerDeviceClass,
-    RepeatMode
+    RepeatMode,
 )
-from homeassistant.const import (
-    STATE_ON,
-    STATE_OFF
-)
+from homeassistant.const import STATE_OFF, STATE_ON
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.event import async_track_state_change_event
 
+from .const import DEFAULT_ON_VOLUME, DOMAIN
+from .source_manager import TriadSourceManager
 from .triad_matrix import TriadMatrixOutputChannel
-from .const import DOMAIN, CONF_HOST, CONF_PORT
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -43,55 +41,81 @@ SUPPORT_TRIAD_AMS = (
 
 async def async_setup_entry(hass, config_entry, async_add_entities):
     """Set up the media player platform from the dynamic ConfigEntry."""
-    data = config_entry.data
-    host = data[CONF_HOST]
-    port = data.get(CONF_PORT, 52000)
-    zones = data.get("zones", [])
-    sources = data.get("sources", [])
-    
+    runtime = hass.data[DOMAIN][config_entry.entry_id]
+    zones = config_entry.data.get("zones", [])
+    sources = config_entry.data.get("sources", [])
+
     entities = []
     for zone in zones:
+        channel = int(zone["channel"])
         entities.append(
             TriadAudioMatrixMediaPlayer(
-                hass, 
-                zone["name"], 
-                15, # Default volume
-                host, 
-                port, 
-                int(zone["channel"]), 
-                sources
+                hass=hass,
+                name=zone["name"],
+                on_volume=DEFAULT_ON_VOLUME,
+                amp_channel=runtime.channels[channel],
+                source_list=sources,
+                source_manager=runtime.source_manager,
             )
         )
     async_add_entities(entities)
 
 
 class TriadAudioMatrixMediaPlayer(MediaPlayerEntity):
+    """Media player entity for a single Triad Audio Matrix output zone."""
 
-    def __init__(self, hass, name, on_volume, host, port, channel, source_list):
+    def __init__(
+        self,
+        hass,
+        name: str,
+        on_volume: float,
+        amp_channel: TriadMatrixOutputChannel,
+        source_list: list[dict[str, Any]],
+        source_manager: TriadSourceManager,
+    ) -> None:
         self.hass = hass
         self._domain = DOMAIN
         self._name = name
-        self._source = None
+        self._source: dict[str, Any] | None = None
         self._source_list = source_list
+        self._source_manager = source_manager
         self._on_volume = on_volume / 100
         self._mute_volume = on_volume / 100
         self._state = STATE_OFF
         self._available = True
         self._muted = False
         self._unsub_tracker = None
-        
-        self._ampChannel = TriadMatrixOutputChannel(host, port, channel)
+        self._ampChannel = amp_channel
+
+        self._source_manager.register_zone(self._ampChannel.channel, self)
 
     async def async_will_remove_from_hass(self) -> None:
         """Run when entity will be removed from hass."""
+        self._clear_source_tracker()
+        self._source_manager.unregister_zone(self._ampChannel.channel)
+
+    def _clear_source_tracker(self) -> None:
         if self._unsub_tracker is not None:
             self._unsub_tracker()
             self._unsub_tracker = None
 
+    def _subscribe_source_tracker(self, player_id: str | None) -> None:
+        self._clear_source_tracker()
+        if player_id:
+            self._unsub_tracker = async_track_state_change_event(
+                self.hass,
+                [player_id],
+                self._async_source_state_changed,
+            )
+
     @property
-    def unique_id(self):
+    def channel(self) -> int:
+        return self._ampChannel.channel
+
+    @property
+    def unique_id(self) -> str:
         """Return a unique ID for the entity registry."""
-        safe_name = str(self._name).lower().replace(' ', '_').replace("'", "")
+        safe_name = str(self._name).lower().replace(" ", "_").replace("'", "")
         return f"triad_matrix_{safe_name}"
 
     @property
@@ -107,32 +131,32 @@ class TriadAudioMatrixMediaPlayer(MediaPlayerEntity):
             name=str(self._name),
             manufacturer="Triad",
             model="AMS 16x16 Audio Matrix",
-            suggested_area=str(self._name)
+            suggested_area=str(self._name),
         )
-        
+
     async def async_update(self):
         pass
 
     @property
-    def should_poll(self):
+    def should_poll(self) -> bool:
         return False
 
     @property
     def icon(self) -> str | None:
         return "mdi:speaker"
-    
+
     @property
-    def is_volume_muted(self):
+    def is_volume_muted(self) -> bool:
         return self._muted
 
     @property
-    def name(self):
+    def name(self) -> str:
         return self._name
 
     @property
-    def volume_level(self):
+    def volume_level(self) -> float:
         """Volume level of the media player (0..1)."""
-        return self._ampChannel.volume 
+        return self._ampChannel.volume
 
     @property
     def supported_features(self):
@@ -205,7 +229,11 @@ class TriadAudioMatrixMediaPlayer(MediaPlayerEntity):
     @property
     def media_image_remotely_accessible(self) -> bool:
         src_state = self._get_source_state()
-        return bool(src_state.attributes.get("media_image_remotely_accessible", False)) if src_state else False
+        return (
+            bool(src_state.attributes.get("media_image_remotely_accessible", False))
+            if src_state
+            else False
+        )
 
     @property
     def shuffle(self) -> bool | None:
@@ -218,209 +246,259 @@ class TriadAudioMatrixMediaPlayer(MediaPlayerEntity):
         return src_state.attributes.get("repeat") if src_state else None
 
     @property
-    def source(self):
+    def source(self) -> str | None:
         if self._source is None:
             return None
         return self._source["name"]
 
     @property
-    def source_list(self):
+    def source_list(self) -> list[str]:
         return [s["name"] for s in self._source_list]
 
     # ----------------------------------------------------------------------
-    # Event Tracking for Underlying Player
+    # Event Tracking & Source Routing
     # ----------------------------------------------------------------------
 
-    async def _async_source_state_changed(self, event):
+    async def _async_source_state_changed(self, event) -> None:
         """Push an update when the underlying streamer changes tracks or state."""
         self.async_write_ha_state()
+
+    async def _async_route_to_source(self, source_dict: dict[str, Any]) -> None:
+        """Route this zone's matrix channel to ``source_dict`` and track its state."""
+        if self._state != STATE_ON:
+            await self.async_turn_on()
+
+        self._source = source_dict
+        await self._ampChannel.async_set_source(int(source_dict["input"]))
+        self._subscribe_source_tracker(source_dict.get("media_player_id"))
+        self.async_write_ha_state()
+
+    async def async_detach_source(self, turn_off_amp: bool = True) -> None:
+        """Detach this zone from its source (called when an idle/paused output is reclaimed)."""
+        self._clear_source_tracker()
+        self._source = None
+        if turn_off_amp:
+            await self._ampChannel.async_set_volume(0.0)
+            await self._ampChannel.async_set_source(0)
+            self._muted = False
+            self._state = STATE_OFF
+        self.async_write_ha_state()
+
+    async def async_select_source(self, source: str) -> None:
+        """Manually route this zone to a named matrix input."""
+        for src in self._source_list:
+            if src["name"] == source:
+                await self._source_manager.async_select_source(self._ampChannel.channel, src)
+                await self._async_route_to_source(src)
+                return
+        _LOGGER.warning("Triad Matrix: Unknown source '%s' for zone '%s'", source, self._name)
 
     # ----------------------------------------------------------------------
     # Transport Controls & Delegation
     # ----------------------------------------------------------------------
 
-    def _get_available_source(self):
-        """Find an unused hardware source by checking the HA state machine."""
-        for s in self._source_list:
-            player_id = s.get("media_player_id")
-            if not player_id:
-                continue
-            
-            state_obj = self.hass.states.get(player_id)
-            if state_obj is None or state_obj.state not in [MediaPlayerState.PLAYING, MediaPlayerState.BUFFERING]:
-                return s
-        return None
+    async def async_play_media(
+        self, media_type: str, media_id: str, **kwargs: Any
+    ) -> None:
+        source = await self._source_manager.async_acquire_source(
+            self._ampChannel.channel,
+            self._async_route_to_source,
+        )
 
-    async def async_select_source(self, source):
-        if self._unsub_tracker is not None:
-            self._unsub_tracker()
-            self._unsub_tracker = None
+        # Ensure amp is powered on and routed even if reusing an exclusively owned source
+        if self._state != STATE_ON or self._source != source:
+            await self._async_route_to_source(source)
 
-        if self._state != STATE_ON:
-            await self.async_turn_on()
-
-        for s in self._source_list:
-            if s["name"] == source:
-                self._source = s
-                self._ampChannel.source = int(s["input"])
-
-                if self._source.get("media_player_id"):
-                    self._unsub_tracker = async_track_state_change_event(
-                        self.hass,
-                        [self._source["media_player_id"]],
-                        self._async_source_state_changed
-                    )
-                break
-        
-        self.schedule_update_ha_state()
-
-    async def async_play_media(self, media_type: str, media_id: str, **kwargs: Any) -> None:
-        if self._state != STATE_ON:
-            await self.async_turn_on()
-
-        if self._source is None:
-            available_source = self._get_available_source()
-            if available_source:
-                await self.async_select_source(available_source["name"])
-            else:
-                _LOGGER.warning("Triad Matrix: All hardware in use, defaulting to first source")
-                available_source = self._source_list[0]
-                await self.async_select_source(available_source["name"])                
-
-        action_data = {
-            "entity_id": self._source["media_player_id"],
+        action_data: dict[str, Any] = {
+            "entity_id": source["media_player_id"],
             "media_content_id": media_id,
-            "media_content_type": media_type
+            "media_content_type": media_type,
         }
-            
-        await self.hass.services.async_call('media_player', 'play_media', action_data)
-        self.schedule_update_ha_state()
+        for key in ("enqueue", "announce", "extra"):
+            if key in kwargs and kwargs[key] is not None:
+                action_data[key] = kwargs[key]
 
-    async def async_media_play(self):
-        if self._state != STATE_ON:
-            await self.async_turn_on()
+        await self.hass.services.async_call("media_player", "play_media", action_data)
+        self.async_write_ha_state()
 
-        if self._source is None:
-            available_source = self._get_available_source()
-            if available_source:
-                await self.async_select_source(available_source["name"])
+    async def async_media_play(self) -> None:
+        source = await self._source_manager.async_acquire_source(
+            self._ampChannel.channel,
+            self._async_route_to_source,
+        )
+        if self._state != STATE_ON or self._source != source:
+            await self._async_route_to_source(source)
+
+        if source.get("media_player_id"):
+            await self.hass.services.async_call(
+                "media_player",
+                "media_play",
+                {"entity_id": source["media_player_id"]},
+            )
+            self.async_write_ha_state()
+
+    async def async_media_pause(self) -> None:
+        if self._source is not None and self._source.get("media_player_id"):
+            await self.hass.services.async_call(
+                "media_player",
+                "media_pause",
+                {"entity_id": self._source["media_player_id"]},
+            )
+            self.async_write_ha_state()
+
+    async def async_media_stop(self) -> None:
+        if self._source is not None and self._source.get("media_player_id"):
+            can_stop = await self._source_manager.async_can_stop_source(
+                self._ampChannel.channel,
+                self._source["name"],
+            )
+            if can_stop:
+                await self.hass.services.async_call(
+                    "media_player",
+                    "media_stop",
+                    {"entity_id": self._source["media_player_id"]},
+                )
+            else:
+                # Another zone is sharing this source: detach only this zone instead of stopping others
+                await self._source_manager.async_release_zone(self._ampChannel.channel)
+                await self.async_detach_source(turn_off_amp=True)
+            self.async_write_ha_state()
+
+    async def async_media_play_pause(self) -> None:
+        if self._source is None or self._state != STATE_ON:
+            source = await self._source_manager.async_acquire_source(
+                self._ampChannel.channel,
+                self._async_route_to_source,
+            )
+            if self._state != STATE_ON or self._source != source:
+                await self._async_route_to_source(source)
 
         if self._source is not None and self._source.get("media_player_id"):
-            action_data = { "entity_id": self._source["media_player_id"] }
-            await self.hass.services.async_call('media_player', 'media_play', action_data)
-            self.schedule_update_ha_state()
+            await self.hass.services.async_call(
+                "media_player",
+                "media_play_pause",
+                {"entity_id": self._source["media_player_id"]},
+            )
+            self.async_write_ha_state()
 
-    async def async_media_pause(self):
+    async def async_media_next_track(self) -> None:
         if self._source is not None and self._source.get("media_player_id"):
-            action_data = { "entity_id": self._source["media_player_id"] }
-            await self.hass.services.async_call('media_player', 'media_pause', action_data)
-            self.schedule_update_ha_state()
+            await self.hass.services.async_call(
+                "media_player",
+                "media_next_track",
+                {"entity_id": self._source["media_player_id"]},
+            )
+            self.async_write_ha_state()
 
-    async def async_media_stop(self):
+    async def async_media_previous_track(self) -> None:
         if self._source is not None and self._source.get("media_player_id"):
-            action_data = { "entity_id": self._source["media_player_id"] }
-            await self.hass.services.async_call('media_player', 'media_stop', action_data)
-            self.schedule_update_ha_state()
+            await self.hass.services.async_call(
+                "media_player",
+                "media_previous_track",
+                {"entity_id": self._source["media_player_id"]},
+            )
+            self.async_write_ha_state()
 
-    async def async_media_play_pause(self):
-        if self._state != STATE_ON:
-            await self.async_turn_on()
-
-        if self._source is None:
-            available_source = self._get_available_source()
-            if available_source:
-                await self.async_select_source(available_source["name"])
-
+    async def async_media_seek(self, position) -> None:
         if self._source is not None and self._source.get("media_player_id"):
-            action_data = { "entity_id": self._source["media_player_id"] }
-            await self.hass.services.async_call('media_player', 'media_play_pause', action_data)
-            self.schedule_update_ha_state()
+            await self.hass.services.async_call(
+                "media_player",
+                "media_seek",
+                {
+                    "entity_id": self._source["media_player_id"],
+                    "seek_position": position,
+                },
+            )
+            self.async_write_ha_state()
 
-    async def async_media_next_track(self):
+    async def async_set_shuffle(self, shuffle: bool) -> None:
         if self._source is not None and self._source.get("media_player_id"):
-            action_data = { "entity_id": self._source["media_player_id"] }
-            await self.hass.services.async_call('media_player', 'media_next_track', action_data)
-            self.schedule_update_ha_state()
+            await self.hass.services.async_call(
+                "media_player",
+                "shuffle_set",
+                {
+                    "entity_id": self._source["media_player_id"],
+                    "shuffle": shuffle,
+                },
+            )
+            self.async_write_ha_state()
 
-    async def async_media_previous_track(self):
+    async def async_set_repeat(self, repeat: RepeatMode) -> None:
         if self._source is not None and self._source.get("media_player_id"):
-            action_data = { "entity_id": self._source["media_player_id"] }
-            await self.hass.services.async_call('media_player', 'media_previous_track', action_data)
-            self.schedule_update_ha_state()
-
-    async def async_media_seek(self, position):
-        if self._source is not None and self._source.get("media_player_id"):
-            action_data = {
-                "entity_id": self._source["media_player_id"],
-                "seek_position": position
-            }
-            await self.hass.services.async_call('media_player', 'media_seek', action_data)
-            self.schedule_update_ha_state()
-
-    async def async_set_shuffle(self, shuffle):
-        if self._source is not None and self._source.get("media_player_id"):
-            action_data = {
-                "entity_id": self._source["media_player_id"],
-                "shuffle": shuffle
-            }
-            await self.hass.services.async_call('media_player', 'shuffle_set', action_data)
-            self.schedule_update_ha_state()
-
-    async def async_set_repeat(self, repeat):
-        if self._source is not None and self._source.get("media_player_id"):
-            action_data = {
-                "entity_id": self._source["media_player_id"],
-                "repeat": repeat
-            }
-            await self.hass.services.async_call('media_player', 'repeat_set', action_data)
-            self.schedule_update_ha_state()
+            await self.hass.services.async_call(
+                "media_player",
+                "repeat_set",
+                {
+                    "entity_id": self._source["media_player_id"],
+                    "repeat": repeat,
+                },
+            )
+            self.async_write_ha_state()
 
     # ----------------------------------------------------------------------
     # Volume & Power Controls
     # ----------------------------------------------------------------------
 
-    async def async_turn_on(self):
-        self._ampChannel.volume = self._on_volume
-        self._state = STATE_ON
-        self.schedule_update_ha_state()
+    async def async_turn_on(self) -> None:
+        if self._state != STATE_ON:
+            await self._ampChannel.async_set_volume(self._on_volume)
+            self._muted = False
+            self._state = STATE_ON
+            self.async_write_ha_state()
 
-    async def async_turn_off(self):
-        self._ampChannel.volume = 0
-        self._ampChannel.source = 0
+    async def async_turn_off(self) -> None:
+        await self._ampChannel.async_set_volume(0.0)
+        await self._ampChannel.async_set_source(0)
 
-        if self._source is not None and self._source.get("media_player_id"):
-            player_id = self._source["media_player_id"]
+        released_source, is_last_owner = await self._source_manager.async_release_zone(
+            self._ampChannel.channel
+        )
+        source_to_check = released_source or self._source
+
+        if is_last_owner and source_to_check and source_to_check.get("media_player_id"):
+            player_id = source_to_check["media_player_id"]
             entity = self.hass.states.get(player_id)
-            if entity and entity.state in [MediaPlayerState.PLAYING, MediaPlayerState.PAUSED]:
-                action_data = { "entity_id": player_id }
-                await self.hass.services.async_call('media_player', 'media_stop', action_data)
+            if entity and entity.state in (
+                MediaPlayerState.PLAYING,
+                MediaPlayerState.PAUSED,
+                MediaPlayerState.BUFFERING,
+            ):
+                await self.hass.services.async_call(
+                    "media_player",
+                    "media_stop",
+                    {"entity_id": player_id},
+                )
 
-        if self._unsub_tracker is not None:
-            self._unsub_tracker()
-            self._unsub_tracker = None
-
+        self._clear_source_tracker()
         self._source = None
+        self._muted = False
         self._state = STATE_OFF
-        self.schedule_update_ha_state()
+        self.async_write_ha_state()
 
     async def async_mute_volume(self, mute: bool) -> None:
         if mute:
             self._muted = True
             self._mute_volume = self._ampChannel.volume
-            self._ampChannel.volume = 0
+            await self._ampChannel.async_set_volume(0.0)
         else:
             self._muted = False
-            self._ampChannel.volume = self._mute_volume
-        self.schedule_update_ha_state()
+            await self._ampChannel.async_set_volume(self._mute_volume)
+        self.async_write_ha_state()
 
-    async def async_volume_up(self):
-        self._ampChannel.volume = self._ampChannel.volume + 0.02
-        self.schedule_update_ha_state()
+    async def async_volume_up(self) -> None:
+        new_vol = min(1.0, self._ampChannel.volume + 0.02)
+        self._muted = False
+        await self._ampChannel.async_set_volume(new_vol)
+        self.async_write_ha_state()
 
-    async def async_volume_down(self):
-        self._ampChannel.volume = self._ampChannel.volume - 0.02
-        self.schedule_update_ha_state()
+    async def async_volume_down(self) -> None:
+        new_vol = max(0.0, self._ampChannel.volume - 0.02)
+        await self._ampChannel.async_set_volume(new_vol)
+        self.async_write_ha_state()
 
-    async def async_set_volume_level(self, volume):
-        self._ampChannel.volume = volume
-        self.schedule_update_ha_state()
+    async def async_set_volume_level(self, volume: float) -> None:
+        clamped = max(0.0, min(1.0, float(volume)))
+        if clamped > 0:
+            self._muted = False
+        await self._ampChannel.async_set_volume(clamped)
+        self.async_write_ha_state()
