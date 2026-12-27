@@ -13,7 +13,9 @@ from .matrix_commands import (
     setLowShelf_Q,
     setHighShelf_Freq,
     setHighShelf_Gain,
-    setHighShelf_Q)
+    setHighShelf_Q,
+    setOutputBass,
+    setOutputTreble)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -25,11 +27,11 @@ def send_tcp_command(command, host, port):
     sock.setblocking(1)
 
     try:
-        #_LOGGER.warn("Sending " + command.hex())
+        _LOGGER.warn("Sending " + command.hex())
         sock.sendall(command)
         data = sock.recv(1024)
-        received = str(data)
-        #_LOGGER.warn("Received: " + str(received))
+        received = data.replace(b'\x00', b'').decode('utf-8', errors='ignore')
+        _LOGGER.warn(f"Received: {received}")
 
     except socket.timeout:
         received = "Timeout occurred during data reception"
@@ -82,7 +84,7 @@ class TriadMatrixOutputChannel(object):
             data.append(16)
         else:
             data.append(self._source-1)
-
+        _LOGGER.warn(f"Setting zone output {self._channel} to input {self._source}")
         send_tcp_command(data, self._host, self._port)
         return 1
 
@@ -108,7 +110,6 @@ class TriadMatrixOutputChannel(object):
     @volume.deleter
     def volume(self):
         del self._volume
-
     
     @property
     def loudness(self):
@@ -119,6 +120,32 @@ class TriadMatrixOutputChannel(object):
         self._loudness = value
         data = setOutputLoudnessOn[:] if value else setOutputLoudnessOff[:]
         data.append(self._channel - 1)
+        send_tcp_command(data, self._host, self._port)
+    
+    # --- BASS ---
+    @property
+    def bass(self):
+        return getattr(self, "_bass", 0)
+
+    @bass.setter
+    def bass(self, value):
+        self._bass = int(value)
+        data = setOutputBass[:]
+        data.append(self._channel - 1)
+        data.append(self._bass + 12)        
+        send_tcp_command(data, self._host, self._port)
+    
+    # --- TREBLE ---
+    @property
+    def treble(self):
+        return getattr(self, "_treble", 0)
+
+    @treble.setter
+    def treble(self, value):
+        self._treble = int(value)
+        data = setOutputTreble[:]
+        data.append(self._channel - 1)
+        data.append(self._treble + 12)
         send_tcp_command(data, self._host, self._port)
 
     # --- LOW SHELF ---
@@ -131,8 +158,7 @@ class TriadMatrixOutputChannel(object):
         self._low_shelf_freq = int(value)
         data = setLowShelf_Freq[:]
         data.append(self._channel - 1)
-        # Pack the integer into 4 bytes (big-endian)
-        data.extend(self._low_shelf_freq.to_bytes(4, byteorder='big'))
+        data.append(self._low_shelf_freq)        
         send_tcp_command(data, self._host, self._port)
 
     @property
@@ -144,8 +170,8 @@ class TriadMatrixOutputChannel(object):
         self._low_shelf_gain = int(value)
         data = setLowShelf_Gain[:]
         data.append(self._channel - 1)
-        # Pack as a single byte
-        data.extend(self._low_shelf_gain.to_bytes(1, byteorder='big', signed=True))
+        data.append(self._low_shelf_gain)
+        
         send_tcp_command(data, self._host, self._port)
 
     @property
@@ -157,8 +183,9 @@ class TriadMatrixOutputChannel(object):
         self._low_shelf_q = int(value)
         data = setLowShelf_Q[:]
         data.append(self._channel - 1)
-        data.extend(self._low_shelf_q.to_bytes(1, byteorder='big'))
-        send_tcp_command(data, self._host, self._port)
+        data.append(self._low_shelf_q)        
+        #data.extend(self._low_shelf_q.to_bytes(1, byteorder='big'))
+        send_tcp_command(data, self._host, self._port)        
 
     # --- HIGH SHELF ---
     @property
@@ -182,7 +209,8 @@ class TriadMatrixOutputChannel(object):
         self._high_shelf_gain = int(value)
         data = setHighShelf_Gain[:]
         data.append(self._channel - 1)
-        data.extend(self._high_shelf_gain.to_bytes(1, byteorder='big', signed=True))
+        data.append(self._high_shelf_gain)
+        #data.extend(self._high_shelf_gain.to_bytes(1, byteorder='big', signed=True))
         send_tcp_command(data, self._host, self._port)
 
     @property
@@ -194,5 +222,6 @@ class TriadMatrixOutputChannel(object):
         self._high_shelf_q = int(value)
         data = setHighShelf_Q[:]
         data.append(self._channel - 1)
-        data.extend(self._high_shelf_q.to_bytes(1, byteorder='big'))
+        data.append(self._high_shelf_q)
+        #data.extend(self._high_shelf_q.to_bytes(1, byteorder='big'))
         send_tcp_command(data, self._host, self._port)

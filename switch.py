@@ -1,20 +1,22 @@
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.helpers.device_registry import DeviceInfo
 from .triad_matrix import TriadMatrixOutputChannel
+from .const import DOMAIN, CONF_HOST, CONF_PORT
 
-async def async_setup_platform(hass, config, async_add_entities, discovery_info=None):
-    if discovery_info is None:
-        return
+async def async_setup_entry(hass, config_entry, async_add_entities):
+    data = config_entry.data
+    host = data[CONF_HOST]
+    port = data.get(CONF_PORT, 52000)
+    zones = data.get("zones", [])
+    
+    entities = []
 
-    domain_data = hass.data.get("triad-audio-matrix", {})
-    host = domain_data.get("host")
-    port = domain_data.get("port", 52000)
-    
-    name = discovery_info.get("name")
-    channel = discovery_info.get("channel")
-    
-    amp_channel = TriadMatrixOutputChannel(host, port, channel)
-    async_add_entities([TriadLoudnessSwitch(name, amp_channel)])
+    for zone in zones:
+        amp_channel = TriadMatrixOutputChannel(host, port, int(zone["channel"]))
+        entities.append(TriadLoudnessSwitch(zone["name"], amp_channel))
+        
+    async_add_entities(entities)
+
 
 class TriadLoudnessSwitch(SwitchEntity):
     def __init__(self, name, amp_channel: TriadMatrixOutputChannel):
@@ -30,14 +32,14 @@ class TriadLoudnessSwitch(SwitchEntity):
     def unique_id(self):
         """Return a unique ID for the entity registry."""
         # Cast to string to bulletproof against None values
-        safe_name = str(self._zone_name).lower().replace(' ', '_')
+        safe_name = str(self._zone_name).lower().replace(' ', '_').replace("'", '')
         return f"triad_matrix_{safe_name}_loudness"
 
     @property
     def device_info(self) -> DeviceInfo:
         return DeviceInfo(
             identifiers={("triad-audio-matrix", f"zone_{self._amp_channel.channel}")},
-            name=self._zone_name,
+            name=str(self._zone_name),
             manufacturer="Triad",
             model="AMS 16x16 Audio Matrix",
             suggested_area=self._zone_name
